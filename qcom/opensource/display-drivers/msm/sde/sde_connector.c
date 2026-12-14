@@ -145,12 +145,14 @@ static int sde_backlight_device_update_status(struct backlight_device *bd)
 	display = (struct dsi_display *) c_conn->display;
 	if (brightness > display->panel->bl_config.brightness_max_level)
 		brightness = display->panel->bl_config.brightness_max_level;
-	if (brightness > c_conn->thermal_max_brightness)
-		brightness = c_conn->thermal_max_brightness;
-	if (c_conn->clone_cdev)
-		brightness = min_t(int, brightness, mult_frac(
-				display->panel->bl_config.brightness_max_level,
-				c_conn->clone_state, SDE_CLONE_CDEV_MAX_STATE));
+	if (!c_conn->thermal_brightness_bypass) {
+		if (brightness > c_conn->thermal_max_brightness)
+			brightness = c_conn->thermal_max_brightness;
+		if (c_conn->clone_cdev)
+			brightness = min_t(int, brightness, mult_frac(
+					display->panel->bl_config.brightness_max_level,
+					c_conn->clone_state, SDE_CLONE_CDEV_MAX_STATE));
+	}
 
 	display->panel->bl_config.brightness = brightness;
 	/* map UI brightness into driver backlight level with rounding */
@@ -279,6 +281,38 @@ static void sde_clone_cdev_register(struct sde_connector *c_conn,
 	}
 }
 
+static ssize_t thermal_brightness_bypass_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct backlight_device *bd = to_backlight_device(dev);
+	struct sde_connector *c_conn = bl_get_data(bd);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			c_conn->thermal_brightness_bypass ? 1 : 0);
+}
+
+static ssize_t thermal_brightness_bypass_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct backlight_device *bd = to_backlight_device(dev);
+	struct sde_connector *c_conn = bl_get_data(bd);
+	bool bypass;
+	int rc;
+
+	rc = kstrtobool(buf, &bypass);
+	if (rc)
+		return rc;
+
+	if (c_conn->thermal_brightness_bypass != bypass) {
+		c_conn->thermal_brightness_bypass = bypass;
+		backlight_update_status(bd);
+	}
+
+	return count;
+}
+
+static DEVICE_ATTR_RW(thermal_brightness_bypass);
+
 static int sde_backlight_setup(struct sde_connector *c_conn,
 					struct drm_device *dev)
 {
@@ -320,6 +354,10 @@ static int sde_backlight_setup(struct sde_connector *c_conn,
 		return -ENODEV;
 	}
 	c_conn->thermal_max_brightness = bl_config->brightness_max_level;
+	c_conn->thermal_brightness_bypass = false;
+	if (device_create_file(&c_conn->bl_device->dev,
+			&dev_attr_thermal_brightness_bypass))
+		SDE_ERROR("Failed to create thermal_brightness_bypass sysfs\n");
 
 	/**
 	 * In TVM, thermal cooling device is not enabled. Registering with dummy
@@ -1304,8 +1342,11 @@ void sde_connector_destroy(struct drm_connector *connector)
 		backlight_cdev_unregister(c_conn->cdev);
 	if (c_conn->clone_cdev)
 		thermal_cooling_device_unregister(c_conn->clone_cdev);
-	if (c_conn->bl_device)
+	if (c_conn->bl_device) {
+		device_remove_file(&c_conn->bl_device->dev,
+				&dev_attr_thermal_brightness_bypass);
 		backlight_device_unregister(c_conn->bl_device);
+	}
 	drm_connector_unregister(connector);
 	mutex_destroy(&c_conn->lock);
 	sde_fence_deinit(c_conn->retire_fence);

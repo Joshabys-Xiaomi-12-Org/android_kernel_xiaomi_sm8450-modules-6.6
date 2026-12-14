@@ -624,6 +624,7 @@ struct sde_connector {
 	unsigned long thermal_max_brightness;
 	struct thermal_cooling_device *clone_cdev;
 	unsigned long clone_state;
+	bool thermal_brightness_bypass;
 	struct delayed_work status_work;
 	u32 esd_status_interval;
 	bool panel_dead;
